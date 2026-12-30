@@ -669,7 +669,6 @@ _kevent_add_with_receipt(int kqfd, struct kevent *kev,
 void _test_no_kevents(int, const char *, int);
 
 unsigned int print_fd_table(void);
-unsigned int get_fd_limit(void);
 
 /* From test.c */
 void    test_begin(struct test_context *, const char *);

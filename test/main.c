@@ -459,7 +459,12 @@ watchdog_stop(void)
 }
 #endif
 
-unsigned int
+/*
+ * This helper is local to the test harness and is intentionally not declared
+ * in common.h. The library defines its own get_fd_limit, so external linkage
+ * here would cause a duplicate symbol when tests link against the static library.
+ */
+static unsigned int
 get_fd_limit(void)
 {
 #ifdef _WIN32

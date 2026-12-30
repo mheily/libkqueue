@@ -53,15 +53,19 @@ jobs:
     #
     timeout-minutes: 90
     runs-on: windows-2022
-    name: CI-windows (build)
+    name: CI-windows (${{ matrix.library }}, ${{ matrix.build_type }}, ${{ matrix.sanitize || 'plain' }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - build_type: Release
             sanitize: ""
+            library: both
+            enable_shared: "ON"
           - build_type: Debug
             sanitize: ""
+            library: both
+            enable_shared: "ON"
           # MSVC's /fsanitize=address has been GA since VS 2019
           # 16.9.  No LSan equivalent in MSVC's ASan port, but the
           # heap/UAF half is enough to catch the kinds of bugs the
@@ -69,6 +73,12 @@ jobs:
           # have hit historically (issues #155 etc.).
           - build_type: Debug
             sanitize: "asan"
+            library: both
+            enable_shared: "ON"
+          - build_type: Release
+            sanitize: ""
+            library: static
+            enable_shared: "OFF"
 
     steps:
       - uses: actions/checkout@v5
@@ -86,7 +96,7 @@ jobs:
           if ("${{ matrix.sanitize }}" -eq "asan") {
               $extra = "-DCMAKE_C_FLAGS=/fsanitize=address /Zi"
           }
-          cmake -S . -B build_x64 -A x64 -G "Visual Studio 17 2022" -DSTATICLIB=ON -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DCMAKE_VERBOSE_MAKEFILE=ON -DENABLE_TESTING=YES $extra
+          cmake -S . -B build_x64 -A x64 -G "Visual Studio 17 2022" -DENABLE_SHARED=${{ matrix.enable_shared }} -DENABLE_STATIC=ON -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DCMAKE_VERBOSE_MAKEFILE=ON -DENABLE_TESTING=YES $extra
 
       - name: Build libkqueue
         run: |
@@ -101,10 +111,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          # libkqueue-test.exe links against libkqueue.dll, which the build
-          # places in build_x64\<config>; without it on PATH the exe fails to
-          # load (STATUS_DLL_NOT_FOUND) before main(), so --list-gated emits
-          # nothing.  The test-run steps prepend the same directory.
+          # In shared builds, libkqueue-test.exe links against libkqueue.dll,
+          # which the build places in build_x64\<config>; without it on PATH
+          # the exe fails to load (STATUS_DLL_NOT_FOUND) before main(), so
+          # --list-gated emits nothing. The test-run steps prepend the same
+          # directory.
           $env:PATH = "$PWD\build_x64\${{ matrix.build_type }};$env:PATH"
           $bin = ".\build_x64\test\${{ matrix.build_type }}\libkqueue-test.exe"
           $gated = $null
@@ -160,7 +171,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: test-iso-${{ matrix.build_type }}-${{ matrix.sanitize || 'plain' }}
+          name: test-iso-${{ matrix.library }}-${{ matrix.build_type }}-${{ matrix.sanitize || 'plain' }}
           path: test_iso.log
           retention-days: 3
           if-no-files-found: ignore
@@ -182,7 +193,7 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: test-log-${{ matrix.build_type }}-${{ matrix.sanitize || 'plain' }}
+          name: test-log-${{ matrix.library }}-${{ matrix.build_type }}-${{ matrix.sanitize || 'plain' }}
           path: test_full.log
           retention-days: 3
 
@@ -213,7 +224,7 @@ jobs:
           # That avoids querying the tmate socket directly, which on
           # Windows runners landed under /c/msys64/tmp and required
           # waiting for the format variable to be populated.
-          echo "JOB: ${{ matrix.build_type }} ${{ matrix.sanitize }}" > tmate_url.txt
+          echo "JOB: ${{ matrix.library }} ${{ matrix.build_type }} ${{ matrix.sanitize }}" > tmate_url.txt
           echo "URL: $TMATE_SSH" >> tmate_url.txt
           cat tmate_url.txt
 
@@ -221,7 +232,7 @@ jobs:
         if: ${{ failure() && github.ref == 'refs/heads/ci-debug' }}
         uses: actions/upload-artifact@v4
         with:
-          name: tmate-url-${{ matrix.build_type }}-${{ matrix.sanitize || 'plain' }}
+          name: tmate-url-${{ matrix.library }}-${{ matrix.build_type }}-${{ matrix.sanitize || 'plain' }}
           path: tmate_url.txt
           retention-days: 1
 
