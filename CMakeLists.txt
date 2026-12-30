@@ -564,7 +564,12 @@ if(MINGW AND CMAKE_C_COMPILER_ID MATCHES GNU)
 endif()
 
 if(WIN32)
-  target_link_libraries(kqueue PRIVATE ws2_32)
+  if(ENABLE_SHARED)
+    target_link_libraries(kqueue PRIVATE ws2_32)
+  endif()
+  if(ENABLE_STATIC)
+    target_link_libraries(kqueue_static PRIVATE ws2_32)
+  endif()
 endif()
 
 

@@ -154,9 +154,16 @@ if("${CMAKE_SYSTEM_NAME}" MATCHES "(Darwin|DragonFly|FreeBSD|OpenBSD|NetBSD)" AN
 endif()
 
 if(_test_use_libkqueue)
+  if(TARGET kqueue)
+    set(_test_kqueue_target kqueue)
+  elseif(TARGET kqueue_static)
+    set(_test_kqueue_target kqueue_static)
+  else()
+    message(FATAL_ERROR "Tests require either ENABLE_SHARED or ENABLE_STATIC")
+  endif()
   target_link_libraries(libkqueue-test
                         PRIVATE
-                        kqueue
+                        ${_test_kqueue_target}
                         Threads::Threads)
 elseif("${CMAKE_SYSTEM_NAME}" MATCHES "(DragonFly|FreeBSD|OpenBSD|NetBSD)")
   set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
