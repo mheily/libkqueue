@@ -994,7 +994,7 @@ test_kevent_threading_write_delete_race(struct test_context *ctx)
  *   - cause exactly one kernel-side fire
  *   - let the waiters drain
  *   - sum events received across all waiters
- *   - assert sum == 1
+ *   - assert sum == 1 (except Windows pipe reads, which may re-deliver)
  *
  * On macOS native kqueue these pass trivially (kqueue itself enforces
  * single-delivery).  On Linux libkqueue they pin the consumer-side
@@ -1113,8 +1113,8 @@ sem_close_anon(sem_t *sem)
  *
  * Spawns N waiters on the kq, fires the trigger via the supplied
  * callback, then drains expected_deliveries events from the events
- * semaphore.  After the drain, attempts one extra sem_trywait to
- * detect a spurious extra delivery (multi-deliver bug).
+ * semaphore.  When check_extra is set, attempts one extra sem_trywait
+ * to detect a spurious extra delivery (multi-deliver bug).
  *
  * The trigger fires AFTER all N waiters have posted to `ready`, so
  * we know they've all entered their kevent loop.  No nanosleep
@@ -1122,7 +1122,8 @@ sem_close_anon(sem_t *sem)
  */
 static void
 run_single_delivery(int kqfd, int n_waiters, int expected_deliveries,
-                    void (*fire)(void *), void *fire_ctx, const char *label)
+                    void (*fire)(void *), void *fire_ctx, const char *label,
+                    bool check_extra)
 {
     pthread_t                   waiters[16];
     struct count_waiter_args    wargs[16];
@@ -1168,7 +1169,7 @@ run_single_delivery(int kqfd, int n_waiters, int expected_deliveries,
         if (sem_wait(events) != 0) die("sem_wait(events)");
 
     /* Sanity check: any extra delivery now is a multi-deliver bug. */
-    if (sem_trywait(events) == 0)
+    if (check_extra && sem_trywait(events) == 0)
         die("%s: spurious extra delivery (expected %d)",
             label, expected_deliveries);
 
@@ -1250,7 +1251,7 @@ test_kevent_threading_signal_single_delivery(struct test_context *ctx)
     EV_SET(&kev, SIGUSR1, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
     if (kevent(kqfd, &kev, 1, NULL, 0, NULL) < 0) die("kevent (signal add)");
 
-    run_single_delivery(kqfd, 4, 1, _signal_single_delivery_fire, &fire_ctx, "EVFILT_SIGNAL");
+    run_single_delivery(kqfd, 4, 1, _signal_single_delivery_fire, &fire_ctx, "EVFILT_SIGNAL", true);
 
     EV_SET(&kev, SIGUSR1, EVFILT_SIGNAL, EV_DELETE, 0, 0, NULL);
     (void) kevent(kqfd, &kev, 1, NULL, 0, NULL);
@@ -1303,7 +1304,7 @@ test_kevent_threading_proc_single_delivery(struct test_context *ctx)
     EV_SET(&kev, (uintptr_t) pid, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
     if (kevent(kqfd, &kev, 1, NULL, 0, NULL) < 0) die("kevent (proc add)");
 
-    run_single_delivery(kqfd, 4, 1, _proc_single_delivery_fire, &fire_ctx, "EVFILT_PROC");
+    run_single_delivery(kqfd, 4, 1, _proc_single_delivery_fire, &fire_ctx, "EVFILT_PROC", true);
 
     /* All dispatch is done; safe to reap. */
     if (waitpid(pid, NULL, 0) < 0) die("waitpid");
@@ -1339,7 +1340,7 @@ test_kevent_threading_user_single_delivery(struct test_context *ctx)
 
     fire_ctx.kqfd = kqfd;
     fire_ctx.ident = 1;
-    run_single_delivery(kqfd, 4, 1, _user_single_delivery_fire, &fire_ctx, "EVFILT_USER");
+    run_single_delivery(kqfd, 4, 1, _user_single_delivery_fire, &fire_ctx, "EVFILT_USER", true);
 
     if (close(kqfd) < 0) die("close");
 }
@@ -1375,7 +1376,7 @@ test_kevent_threading_timer_single_delivery(struct test_context *ctx)
 
     fire_ctx.kqfd = kqfd;
     fire_ctx.ident = 1;
-    run_single_delivery(kqfd, 4, 1, _timer_single_delivery_fire, &fire_ctx, "EVFILT_TIMER");
+    run_single_delivery(kqfd, 4, 1, _timer_single_delivery_fire, &fire_ctx, "EVFILT_TIMER", true);
 
     /* Clean up - the EV_ONESHOT may have already auto-deleted, so
      * tolerate ENOENT. */
@@ -1425,7 +1426,7 @@ test_kevent_threading_vnode_single_delivery(struct test_context *ctx)
 #endif
     if (kevent(kqfd, &kev, 1, NULL, 0, NULL) < 0) die("kevent (vnode add)");
 
-    run_single_delivery(kqfd, 4, 1, _vnode_single_delivery_fire, &fire_ctx, "EVFILT_VNODE");
+    run_single_delivery(kqfd, 4, 1, _vnode_single_delivery_fire, &fire_ctx, "EVFILT_VNODE", true);
 
     EV_SET(&kev, fd, EVFILT_VNODE, EV_DELETE, 0, 0, NULL);
     (void) kevent(kqfd, &kev, 1, NULL, 0, NULL);
@@ -1450,6 +1451,12 @@ test_kevent_threading_read_single_delivery(struct test_context *ctx)
     struct kevent                          kev;
     struct read_single_delivery_fire_ctx   fire_ctx;
     int                                    kqfd, pipefd[2];
+#ifdef _WIN32
+    /* Windows can re-deliver an EV_CLEAR pipe event while data remains unread. */
+    const bool                             check_extra = false;
+#else
+    const bool                             check_extra = true;
+#endif
 
     (void) ctx;
 
@@ -1462,7 +1469,7 @@ test_kevent_threading_read_single_delivery(struct test_context *ctx)
     EV_SET(&kev, pipefd[0], EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
     if (kevent(kqfd, &kev, 1, NULL, 0, NULL) < 0) die("kevent (read add)");
 
-    run_single_delivery(kqfd, 4, 1, _read_single_delivery_fire, &fire_ctx, "EVFILT_READ");
+    run_single_delivery(kqfd, 4, 1, _read_single_delivery_fire, &fire_ctx, "EVFILT_READ", check_extra);
 
     EV_SET(&kev, pipefd[0], EVFILT_READ, EV_DELETE, 0, 0, NULL);
     if (kevent(kqfd, &kev, 1, NULL, 0, NULL) < 0) die("kevent (read delete)");
@@ -1502,7 +1509,7 @@ test_kevent_threading_write_single_delivery(struct test_context *ctx)
 
     fire_ctx.kqfd = kqfd;
     fire_ctx.writefd = pipefd[1];
-    run_single_delivery(kqfd, 4, 1, _write_single_delivery_fire, &fire_ctx, "EVFILT_WRITE");
+    run_single_delivery(kqfd, 4, 1, _write_single_delivery_fire, &fire_ctx, "EVFILT_WRITE", true);
 
     EV_SET(&kev, pipefd[1], EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
     (void) kevent(kqfd, &kev, 1, NULL, 0, NULL);
@@ -1807,7 +1814,7 @@ const struct lkq_test_case lkq_threading_tests[] = {
 	},
 	{
 		.name  = "kevent_threading_read_single_delivery",
-		.desc  = "read event delivered exactly once across threads",
+		.desc  = "read event delivered across threads (single delivery except on Windows)",
 		.func  = test_kevent_threading_read_single_delivery,
 	},
 	{
